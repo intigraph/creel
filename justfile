@@ -22,6 +22,8 @@ check:
     # The harness is a stack of ordered parts; a part the service worker does
     # not know about works for whoever added it and breaks offline for everyone.
     node tools/check-shell.js
+    node tools/check-forge.js
+    node tests/test-forge-lint.js
     python3 -m py_compile proxy/local-proxy.py
     python3 -c "import json;json.load(open('extension/manifest.json'))"
     # The extension injects the app's locator engine into foreign pages, so
