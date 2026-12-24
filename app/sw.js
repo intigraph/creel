@@ -6,7 +6,7 @@
  *   - Anything else (APIs, auth, no-store, POST): pass through untouched.
  * Bump CACHE_VERSION whenever the app shell changes to evict old caches.
  */
-const CACHE_VERSION = 'creel-v27';
+const CACHE_VERSION = 'creel-v28';
 const CACHE_NAME = `onepagent-${CACHE_VERSION}`;
 
 const APP_SHELL = [
@@ -59,6 +59,7 @@ const APP_SHELL = [
   './harness/10-skills-import.js',
   './harness/11-mcp-servers.js',
   './harness/12-provider-ui.js',
+  './sync-providers.js',
   './harness/13-sync-core.js',
   './harness/14-sync-push-pull.js',
   './harness/15-memory-store.js',
@@ -118,6 +119,7 @@ const NETWORK_FIRST = [
   './harness/10-skills-import.js',
   './harness/11-mcp-servers.js',
   './harness/12-provider-ui.js',
+  './sync-providers.js',
   './harness/13-sync-core.js',
   './harness/14-sync-push-pull.js',
   './harness/15-memory-store.js',

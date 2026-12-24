@@ -16,13 +16,7 @@
  */
 // ── Push (v2 incremental, hash-dedup, progress) ───────────────────
 async function pushSnapshotToS3(silent) {
-  const cfg = _syncCfg();
-  if (!_syncConfigured(cfg)) throw new Error('State sync not configured \u2014 open Settings.');
-  // Start from a fresh view of the remote: a staging transport left over from
-  // the previous operation would answer reads from a repo state that has since
-  // moved, and stage writes onto a base tree that is no longer the head.
-  if (cfg.backend === 'github') CreelState.reset();
-  if (_s3OpActive) throw new Error('A sync operation is already in progress.');
+  const cfg = _beginSync();
   _s3PushInFlight = true;
   try {
     _setProgress('Preparing', 0, 1, 'Persisting current conversation...');
@@ -118,13 +112,7 @@ async function pushSnapshotToS3(silent) {
 
 // ── Pull (v2 incremental, hash-dedup, progress; v1 fallback) ──────
 async function pullSnapshotFromS3() {
-  const cfg = _syncCfg();
-  if (!_syncConfigured(cfg)) throw new Error('State sync not configured \u2014 open Settings.');
-  // Start from a fresh view of the remote: a staging transport left over from
-  // the previous operation would answer reads from a repo state that has since
-  // moved, and stage writes onto a base tree that is no longer the head.
-  if (cfg.backend === 'github') CreelState.reset();
-  if (_s3OpActive) throw new Error('A sync operation is already in progress.');
+  const cfg = _beginSync();
   try {
     _setProgress('Fetching manifest', 0, 1, '');
     const remote = await _getManifest(cfg);

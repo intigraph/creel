@@ -210,26 +210,22 @@ async function _s3Head(cfg, key) {
  * flushes. S3's commit is a no-op; the GitHub backend's is the actual commit.
  */
 function _syncCfg() {
-  // The state repo wins when it is configured and selected — an operator who
-  // set one up is telling us where their state lives.
-  if (typeof CreelState !== 'undefined' && CreelState.isActive?.()) return CreelState.syncConfig();
-  const cfg = _loadS3Cfg();
-  return cfg ? { ...cfg, backend: 's3' } : null;
+  return SyncProviders.config();
 }
 function _syncConfigured(cfg) {
   const c = cfg || _syncCfg();
-  if (!c) return false;
-  if (c.backend === 'github') return !!(typeof CreelState !== 'undefined' && CreelState.isConfigured());
-  return _s3Configured(c);
+  return !!c && SyncProviders.resolve(c).isConfigured(c);
 }
 function _syncBackend(cfg) {
-  if (cfg && cfg.backend === 'github') return CreelState.transport(cfg);
-  return {
-    get: (key) => _s3Get(cfg, key),
-    put: (key, body, contentType) => _s3Put(cfg, key, body, contentType),
-    head: (key) => _s3Head(cfg, key),
-    commit: async () => null,
-  };
+  return SyncProviders.resolve(cfg).transport(cfg);
+}
+function _beginSync() {
+  if (_s3OpActive) throw new Error('A sync operation is already in progress.');
+  const cfg = _syncCfg();
+  if (!cfg || !_syncConfigured(cfg)) throw new Error('State sync not configured \u2014 open Settings.');
+  // Discard stale staging only once we know no other operation owns it.
+  SyncProviders.resolve(cfg).reset();
+  return cfg;
 }
 const _syncGet = (cfg, key) => _syncBackend(cfg).get(key);
 const _syncPut = (cfg, key, body, ct) => _syncBackend(cfg).put(key, body, ct);

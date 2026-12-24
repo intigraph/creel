@@ -22,6 +22,8 @@ check:
     # The harness is a stack of ordered parts; a part the service worker does
     # not know about works for whoever added it and breaks offline for everyone.
     node tools/check-shell.js
+    node tools/check-forge.js
+    node tests/test-forge-lint.js
     python3 -m py_compile proxy/local-proxy.py
     python3 -c "import json;json.load(open('extension/manifest.json'))"
     # The extension injects the app's locator engine into foreign pages, so
@@ -42,6 +44,7 @@ sync-locator:
 # Everything: fast logic tests, then the real page in real Chromium.
 test: check
     node tests/test-release.js
+    node tests/test-sync-providers.js
     node tests/test-beads.js
     node tests/test-device.js
     node tests/test-governor.js
@@ -74,6 +77,7 @@ test: check
 test-unit: check
     node tests/test-extension-worker.js
     node tests/test-release.js
+    node tests/test-sync-providers.js
     node tests/test-beads.js
     node tests/test-device.js
     node tests/test-governor.js
