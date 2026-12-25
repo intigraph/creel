@@ -20,12 +20,27 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3
-      - name: Run the shared forge lint
-        env:
-          TOOLS_CLONE: ${{ runner.temp }}/forge-tools
+      - name: Lint direct forge comparisons with the pinned shared tool
         run: |
-          git clone --quiet https://github.com/intigraph/.github "$TOOLS_CLONE"
-          just forge-lint
+          set -eu
+          revision=$(cat .forge-lint-revision)
+          printf '%s\n' "$revision" | grep -Eqx '[0-9a-f]{40}'
+          tools=$(mktemp -d)
+          trap 'rm -rf "$tools"' EXIT
+          git init -q "$tools"
+          for pause in 2 5 ''; do
+            if git -C "$tools" fetch -q --depth 1 https://github.com/intigraph/.github "$revision"; then
+              break
+            fi
+            if [ -z "$pause" ]; then
+              echo "could not fetch the shared lint at $revision in 3 tries" >&2
+              exit 1
+            fi
+            sleep "$pause"
+          done
+          git -C "$tools" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$tools" rev-parse HEAD)" = "$revision"
+          python3 "$tools/tools/forge_lint.py"
       - name: Run fast tests
         run: just test-unit
 
