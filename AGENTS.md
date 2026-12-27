@@ -64,6 +64,8 @@ just check        # parse every JS file, the page's inline scripts, and the
 just test         # check, then the fast suites, then real headless Chromium
 just test-unit    # skip the browser half
 just test-ui      # only the browser half (CHROME_PATH overrides discovery)
+just forge-lint   # the shared forge lint, pinned in .forge-lint-revision; needs
+                  # TOOLS_CLONE, a local clone of intigraph/.github
 ```
 
 Both `just check` and `just test` must pass before a push.
