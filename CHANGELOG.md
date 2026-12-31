@@ -2,6 +2,13 @@
 
 All notable changes land directly on `main`. Format: date, then grouped changes.
 
+## [0.2.1](https://github.com/intigraph/creel/compare/v0.2.0...v0.2.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **browser-driver:** remove each launch's own profile after exit ([#20](https://github.com/intigraph/creel/issues/20)) ([a618017](https://github.com/intigraph/creel/commit/a618017b1bfd4b83ab1910c785cbc2f7f83db4e2))
+
 ## [0.2.0](https://github.com/intigraph/creel/compare/v0.1.2...v0.2.0) (2026-11-06)
 
 
