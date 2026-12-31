@@ -73,6 +73,89 @@ function serve(root) {
   });
 }
 
+/* Bounds on the child's lifecycle. Exported so an offline test can shorten
+ * them; nothing else should need to. `exitMs` is allowed twice, once after
+ * SIGTERM and once after SIGKILL. */
+const limits = { launchMs: 25000, exitMs: 5000 };
+
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Create this launch's own profile and hold it open. The open descriptor is
+ *  the proof of identity: while it is held the inode cannot be freed, so a
+ *  directory that later turns up at the same path cannot share its number. */
+function createProfile() {
+  const dir = fs.mkdtempSync('/tmp/creel-cdp-');
+  const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW } = fs.constants;
+  return { dir, fd: fs.openSync(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) };
+}
+
+/** Does the path still name the directory this launch created? */
+function ownsProfile({ dir, fd }) {
+  const held = fs.fstatSync(fd, { bigint: true });
+  const now = fs.lstatSync(dir, { bigint: true });
+  return now.isDirectory() && now.dev === held.dev && now.ino === held.ino;
+}
+
+/** End our own child and report whether that is CONFIRMED. The proof is
+ *  'close', not 'exit': it also needs every holder of the stderr pipe to be
+ *  gone, so a helper process, or a browser behind a wrapper script, counts. */
+async function stopChild({ proc, ended }) {
+  if (proc.pid === undefined) return true; // never started
+  for (const signal of ['SIGTERM', 'SIGKILL']) {
+    try { proc.kill(signal); } catch { /* the wait below decides */ }
+    let timer;
+    const expired = new Promise((r) => { timer = setTimeout(r, limits.exitMs, false); });
+    const confirmed = await Promise.race([ended.then(() => true), expired]);
+    clearTimeout(timer);
+    if (confirmed) return true;
+  }
+  return false;
+}
+
+/** Remove one profile, by the one path this launch was given, and only while
+ *  that path is still ours. Returns null, or the reason it was kept. */
+async function removeProfile(profile) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      if (!ownsProfile(profile)) return 'its path now names something else';
+      fs.rmSync(profile.dir, { recursive: true });
+      return null;
+    } catch (err) {
+      const busy = err.code === 'ENOTEMPTY' || err.code === 'EBUSY';
+      if (!busy || attempt >= 10) return err.code || 'unknown error';
+    }
+    await delay(100); // and prove ownership again before the next try
+  }
+}
+
+/** Stop the child, then dispose of its profile. Never throws, so it cannot
+ *  replace the error that led here. A profile is kept whenever there is doubt,
+ *  and that is said on stderr without naming the path. */
+async function endLaunch(child, profile) {
+  const stopped = !child || await stopChild(child);
+  if (!profile) return;
+  const kept = stopped ? await removeProfile(profile) : 'browser exit not confirmed';
+  try { fs.closeSync(profile.fd); } catch { /* nothing left to release */ }
+  if (kept) process.stderr.write(`browser driver: temporary profile kept: ${kept}\n`);
+}
+
+/** Chromium's stderr goes into launch errors, and those reach logs. Drop the
+ *  profile path, the devtools endpoint (its URL is the only key to the
+ *  browser) and any user:password@ part of a URL. */
+function redact(text, profile) {
+  return text
+    .replace(new RegExp(`\\S*${path.basename(profile.dir)}`, 'g'), '<profile>')
+    .replace(/wss?:\/\/\S+/g, '<endpoint>')
+    .replace(/:\/\/[^\s/@]+@/g, '://<redacted>@');
+}
+
+function closeServer(server) {
+  return new Promise((r) => {
+    server.close(r);
+    server.closeAllConnections(); // a browser that would not die may hold one
+  });
+}
+
 class Page {
   constructor(browser, sessionId, targetId) {
     this.browser = browser;
@@ -113,8 +196,10 @@ class Page {
 }
 
 class Browser {
-  constructor(proc, ws, fileServer, origin, extensionManifest = null) {
-    this.proc = proc;
+  constructor(child, profile, ws, fileServer, origin, extensionManifest = null) {
+    this.child = child;
+    this.proc = child.proc;
+    this.profile = profile;
     this.ws = ws;
     this.fileServer = fileServer;
     this.extraServers = [];
@@ -157,11 +242,16 @@ class Browser {
     return page;
   }
 
-  async close() {
-    try { this.ws.close(); } catch { /* already gone */ }
-    this.proc.kill();
-    for (const s of this.extraServers) await new Promise((r) => s.close(r));
-    await new Promise((r) => this.fileServer.close(r));
+  /** Repeated and concurrent calls share one shutdown, so a profile path is
+   *  never acted on again after this browser has let go of it. */
+  close() {
+    this.closing ??= (async () => {
+      try { this.ws.close(); } catch { /* already gone */ }
+      await endLaunch(this.child, this.profile);
+      for (const s of this.extraServers) await closeServer(s);
+      await closeServer(this.fileServer);
+    })();
+    return this.closing;
   }
 
   /** Serve a second directory on its own port — a genuinely different
@@ -208,39 +298,55 @@ class Browser {
     const chrome = findChrome();
     if (!chrome) throw new Error('no Chromium found — set CHROME_PATH');
     const { server, port } = await serve(root);
-    const userDataDir = fs.mkdtempSync('/tmp/creel-cdp-');
-    const args = [
-      '--headless=new', '--remote-debugging-port=0', '--no-sandbox', '--disable-gpu',
-      '--disable-dev-shm-usage', `--user-data-dir=${userDataDir}`,
-    ];
-    if (window) args.push(`--window-size=${window}`);
-    let extensionManifest = null;
-    if (extension) {
-      extensionManifest = JSON.parse(fs.readFileSync(path.join(extension, 'manifest.json'), 'utf8'));
-      args.push(`--disable-extensions-except=${extension}`, `--load-extension=${extension}`);
-    }
-    args.push('about:blank');
-    const proc = spawn(chrome, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let profile = null;
+    let child = null;
+    try {
+      profile = createProfile();
+      const args = [
+        '--headless=new', '--remote-debugging-port=0', '--no-sandbox', '--disable-gpu',
+        '--disable-dev-shm-usage', `--user-data-dir=${profile.dir}`,
+      ];
+      if (window) args.push(`--window-size=${window}`);
+      let extensionManifest = null;
+      if (extension) {
+        extensionManifest = JSON.parse(fs.readFileSync(path.join(extension, 'manifest.json'), 'utf8'));
+        args.push(`--disable-extensions-except=${extension}`, `--load-extension=${extension}`);
+      }
+      args.push('about:blank');
+      const proc = spawn(chrome, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      child = { proc, ended: new Promise((r) => proc.once('close', r)) };
 
-    // Chromium prints the devtools endpoint on stderr when the port is 0.
-    const wsUrl = await new Promise((resolve, reject) => {
-      let buf = '';
-      const timer = setTimeout(() => reject(new Error(`chromium did not report a devtools endpoint:\n${buf}`)), 25000);
-      proc.stderr.on('data', (chunk) => {
-        buf += chunk;
-        const m = buf.match(/ws:\/\/[^\s]+/);
-        if (m) { clearTimeout(timer); resolve(m[0]); }
+      // Chromium prints the devtools endpoint on stderr when the port is 0.
+      const wsUrl = await new Promise((resolve, reject) => {
+        let buf = '';
+        const fail = (what) => reject(new Error(`${what}:\n${redact(buf, profile)}`));
+        const timer = setTimeout(() => fail('chromium did not report a devtools endpoint'), limits.launchMs);
+        proc.stderr.on('data', (chunk) => {
+          buf += chunk;
+          const m = buf.match(/ws:\/\/[^\s]+/);
+          if (m) { clearTimeout(timer); resolve(m[0]); }
+        });
+        proc.on('exit', (code) => { clearTimeout(timer); fail(`chromium exited (${code})`); });
+        proc.on('error', (err) => {
+          clearTimeout(timer);
+          // Node hangs the whole command line, profile path included, on it.
+          if (err.spawnargs) err.spawnargs = err.spawnargs.map((a) => redact(a, profile));
+          reject(err);
+        });
       });
-      proc.on('exit', (code) => { clearTimeout(timer); reject(new Error(`chromium exited (${code}):\n${buf}`)); });
-    });
 
-    const ws = new WebSocket(wsUrl);
-    await new Promise((resolve, reject) => {
-      ws.onopen = resolve;
-      ws.onerror = () => reject(new Error('could not connect to chromium'));
-    });
-    return new Browser(proc, ws, server, `http://127.0.0.1:${port}`, extensionManifest);
+      const ws = new WebSocket(wsUrl);
+      await new Promise((resolve, reject) => {
+        ws.onopen = resolve;
+        ws.onerror = () => reject(new Error('could not connect to chromium'));
+      });
+      return new Browser(child, profile, ws, server, `http://127.0.0.1:${port}`, extensionManifest);
+    } catch (err) {
+      await endLaunch(child, profile);
+      await closeServer(server);
+      throw err;
+    }
   }
 }
 
-module.exports = { Browser, Page, findChrome };
+module.exports = { Browser, Page, findChrome, limits };

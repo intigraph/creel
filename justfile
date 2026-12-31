@@ -67,6 +67,7 @@ sync-locator:
 
 # Everything: fast logic tests, then the real page in real Chromium.
 test: check
+    node tests/test-browser-profile.js
     node tests/test-release.js
     node tests/test-sync-providers.js
     node tests/test-beads.js
@@ -100,6 +101,7 @@ test: check
 # device classification and the budget governor, against a DOM stub / temp dir.
 test-unit: check
     node tests/test-extension-worker.js
+    node tests/test-browser-profile.js
     node tests/test-release.js
     node tests/test-sync-providers.js
     node tests/test-beads.js
